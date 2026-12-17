@@ -116,9 +116,24 @@ int StPicoHFJetMaker::InitJets() {
   mOutList->Add(hRecoVetoReason);
 
   if (!mIsEmbedding) {
+    const char* triggerNames[] = {"hrunId_trig_HT", "hrunId_trig_MB"};
+    for (const char* name : triggerNames)
+      mOutList->Add(new TH1D(name, ";runId;triggered events",
+                             90913, 15076101, 15167014));
+
+    const char* normNames[] = {"hrunId_norm_HT", "hrunId_norm_MB",
+                              "hrunId_norm_MB_weighted"};
+    for (int i = 0; i < 3; ++i)
+      mOutList->Add(new TH1D(normNames[i], ";runId;accepted events",
+                             90913, 15076101, 15167014));
+
     // Accepted-event QA split by the three analysis centrality classes.
     for (int c3 = 1; c3 <= 3; ++c3) {
       const char* centTag = kCentTag[c3];
+
+      for (const char* name : normNames)
+        mOutList->Add(new TH1D(Form("%s_%s", name, centTag),
+                               ";runId;accepted events", 90913, 15076101, 15167014));
 
       mOutList->Add(new TH1I(Form("hevents_acc_%s", centTag),
                              Form("accepted events (%s);bin;events", centTag),
@@ -139,18 +154,6 @@ int StPicoHFJetMaker::InitJets() {
                              90913, 15076101, 15167014));
       mOutList->Add(new TH1D(Form("hrunId_acc_weighted_%s", centTag),
                              Form("accepted events runId weighted (%s);runId;weighted events", centTag),
-                             90913, 15076101, 15167014));
-
-      TH1D* hNormSummary = new TH1D(Form("hNormSummary_%s", centTag),
-                                    Form("normalization summary (%s);quantity;counts", centTag),
-                                    2, 0.5, 2.5);
-      hNormSummary->GetXaxis()->SetBinLabel(1, "N_HT_acc");
-      hNormSummary->GetXaxis()->SetBinLabel(2, "N_MB_equiv");
-      hNormSummary->GetXaxis()->CenterLabels(true);
-      mOutList->Add(hNormSummary);
-
-      mOutList->Add(new TH1D(Form("hrunId_eqMb_%s", centTag),
-                             Form("equivalent MB by run (%s);runId;N_{MB}^{equiv}", centTag),
                              90913, 15076101, 15167014));
     }
   }
@@ -250,6 +253,66 @@ for (size_t iR = 0; iR < nR; ++iR) {
 }
 
 // _________________________________________________________
+namespace {
+bool IsHT(const StPicoEvent* event) {
+  return event->isTrigger(450202) || event->isTrigger(450212);
+}
+
+bool IsMB(const StPicoEvent* event) {
+  return event->isTrigger(450010) || event->isTrigger(450020);
+}
+
+int AnalysisCentralityClass(int centrality) {
+  if (centrality == 0 || centrality == 1) return 1;
+  if (centrality == 3 || centrality == 4) return 2;
+  if (centrality == 7 || centrality == 8) return 3;
+  return 0;
+}
+}
+
+void StPicoHFJetMaker::CountTriggeredEvent() {
+  if (mIsEmbedding) return;
+  const StPicoEvent* event = mPicoDst->event();
+  if (IsHT(event))
+    static_cast<TH1D*>(mOutList->FindObject("hrunId_trig_HT"))->Fill(event->runId());
+  if (IsMB(event))
+    static_cast<TH1D*>(mOutList->FindObject("hrunId_trig_MB"))->Fill(event->runId());
+}
+
+bool StPicoHFJetMaker::CountEventAndRunJets() {
+  if (mIsEmbedding) return true;
+
+  const StPicoEvent* event = mPicoDst->event();
+  const bool isHT = IsHT(event);
+  const bool isMB = IsMB(event);
+  const int runId = event->runId();
+
+  mRefmultCorrUtil->setEvent(runId, event->refMult(), event->ZDCx(), mPrimVtx.z());
+  fCentrality = mRefmultCorrUtil->centrality9();
+  fCentralityWeight = mRefmultCorrUtil->weight();
+  if (fCentrality >= 0) {
+    if (isHT)
+      static_cast<TH1D*>(mOutList->FindObject("hrunId_norm_HT"))->Fill(runId);
+    if (isMB) {
+      static_cast<TH1D*>(mOutList->FindObject("hrunId_norm_MB"))->Fill(runId);
+      static_cast<TH1D*>(mOutList->FindObject("hrunId_norm_MB_weighted"))
+          ->Fill(runId, fCentralityWeight);
+    }
+  }
+  const int c3 = AnalysisCentralityClass(fCentrality);
+  if (c3) {
+    const char* tag = kCentTag[c3];
+    if (isHT)
+      static_cast<TH1D*>(mOutList->FindObject(Form("hrunId_norm_HT_%s", tag)))->Fill(runId);
+    if (isMB) {
+      static_cast<TH1D*>(mOutList->FindObject(Form("hrunId_norm_MB_%s", tag)))->Fill(runId);
+      static_cast<TH1D*>(mOutList->FindObject(Form("hrunId_norm_MB_weighted_%s", tag)))
+          ->Fill(runId, fCentralityWeight);
+    }
+  }
+  return isHT;
+}
+
 int StPicoHFJetMaker::MakeJets() {
 
     for (int i = 0; i < 4800; ++i) {
@@ -271,14 +334,13 @@ int StPicoHFJetMaker::MakeJets() {
   fEventId = mPicoDst->event()->eventId(); // eventID
   int refMult = mPicoDst->event()->refMult();
   double vz = mPrimVtx.z();
-  mRefmultCorrUtil->setEvent(fRunNumber, refMult, mPicoDst->event()->ZDCx(),
-                             vz);
-  fCentrality = mRefmultCorrUtil->centrality9(); // 0 = 0-5 %,..., 8 = 70-80
-                                                 // %
+  if (mIsEmbedding) {
+    mRefmultCorrUtil->setEvent(fRunNumber, refMult, mPicoDst->event()->ZDCx(), vz);
+    fCentrality = mRefmultCorrUtil->centrality9();
+    fCentralityWeight = mRefmultCorrUtil->weight();
+  }
   if (fCentrality == -1)
     return kStOK; // no fCentrality
-
-  fCentralityWeight = mRefmultCorrUtil->weight();
 
   if (hcent9) hcent9->Fill(fCentrality, fCentralityWeight);
 
@@ -288,10 +350,7 @@ int StPicoHFJetMaker::MakeJets() {
   TH2D* hTrackEtaPhi = (TH2D*)mOutList->FindObject("hTrackEtaPhi");
 
   // map to 3 classes: 1=0-10%, 2=20-40%, 3=60-80%, else 0 (=skip)
-  int c3 = 0;
-  if (fCentrality == 0 || fCentrality == 1)       c3 = 1; // 0-10%
-  else if (fCentrality == 3 || fCentrality == 4)  c3 = 2; // 20-40%
-  else if (fCentrality == 7 || fCentrality == 8)  c3 = 3; // 60-80%
+  const int c3 = AnalysisCentralityClass(fCentrality);
   if (c3 == 0) {
   return kStOK;
   }
@@ -311,11 +370,6 @@ int StPicoHFJetMaker::MakeJets() {
         static_cast<TH1I*>(mOutList->FindObject(Form("hrunId_acc_%s", centTag)));
     TH1D* hRunAccWeighted = static_cast<TH1D*>(
         mOutList->FindObject(Form("hrunId_acc_weighted_%s", centTag)));
-    TH1D* hNormSummary =
-        static_cast<TH1D*>(mOutList->FindObject(Form("hNormSummary_%s", centTag)));
-    TH1D* hRunEqMb =
-        static_cast<TH1D*>(mOutList->FindObject(Form("hrunId_eqMb_%s", centTag)));
-    const double runEqMbWeight = getRunEqMbWeight(fRunNumber);
 
     if (hEventsAcc) hEventsAcc->Fill(1);
     if (hEventsAccWeighted) hEventsAccWeighted->Fill(1.0, fCentralityWeight);
@@ -323,11 +377,6 @@ int StPicoHFJetMaker::MakeJets() {
     if (hVzAccWeighted) hVzAccWeighted->Fill(vz, fCentralityWeight);
     if (hRunAcc) hRunAcc->Fill(fRunNumber);
     if (hRunAccWeighted) hRunAccWeighted->Fill(fRunNumber, fCentralityWeight);
-    if (hNormSummary) {
-      hNormSummary->Fill(1.0);
-      hNormSummary->Fill(2.0, runEqMbWeight);
-    }
-    if (hRunEqMb) hRunEqMb->Fill(fRunNumber, runEqMbWeight);
   }
 
   // MC tracks

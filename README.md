@@ -213,29 +213,20 @@ cuts.
 
 ### 6. Unfold data
 
-Data unfolding combines high-tower and minimum-bias inputs, the embedding
-response, equivalent-minimum-bias normalization, and a configurable number of
-Bayesian iterations:
+Data unfolding uses one merged HT+MB tree, the embedding response, and
+centrality-resolved equivalent-MB normalization.
 
 ```bash
 cd analysis/unfolding
-./run_unfold_data.sh \
-  data_merged_OrigCalib.root \
-  dataMB_merged.root \
-  out_embedding_BAYES_OrigCalib/responses_embedding.root \
-  ../efficiencies/efficiencies.root \
-  out_data \
-  4
+./run_unfold_data.sh
+# Optional data, response, output directory, and iteration count:
+./run_unfold_data.sh data_merged.root out_embedding_BAYES/responses_embedding.root out_data 4
 ```
 
-Relative data basenames are resolved under `trees/`. The response and
-efficiency arguments may be relative to the current directory or absolute as
-shown by the wrapper defaults. The output directory contains
-`unfolded_data.root` and diagnostic plots.
+Relative data basenames are resolved under `trees/`. The output directory
+contains `unfolded_data.root` and diagnostic plots.
 
-The current `unfold_data_wEff.cxx` keeps the efficiency-file argument for
-backward compatibility, but does not apply it separately: matching efficiency
-and fake/purity information are already encoded in the response.
+Matching efficiency and fake/purity information are encoded in the response.
 
 Each input directory must contain `unfolded_data.root`.
 

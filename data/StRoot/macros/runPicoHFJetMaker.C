@@ -130,6 +130,8 @@ void runPicoHFJetMaker(TString inputFile, TString outputFile = "output",
   if (!isEmbedding) {
     picoCuts->addTriggerId(450202);    // BHT2*VPD30
     picoCuts->addTriggerId(450212);    // BHT2*VPD30
+    picoCuts->addTriggerId(450010);    // VPDMB-30 normalization
+    picoCuts->addTriggerId(450020);    // VPDMB-30 normalization
   }
 
   // 2014 BHT3 triggers

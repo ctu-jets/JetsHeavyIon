@@ -68,6 +68,8 @@ public:
 
   virtual Int_t InitJets();
   virtual Int_t MakeJets();
+  virtual bool CountEventAndRunJets();
+  virtual void CountTriggeredEvent();
   virtual void ClearJets(Option_t *opt);
   virtual Int_t FinishJets();
   virtual Double_t GetTowerCalibEnergy(Int_t TowerId);

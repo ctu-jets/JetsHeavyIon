@@ -19,6 +19,8 @@
 #include <string>
 #include <iostream>
 #include <cmath>
+#include <fstream>
+#include <map>
 
 using std::string;
 using std::vector;
@@ -107,114 +109,62 @@ static TH1* GetHistAnyDir(TFile* f, const std::string& name)
   return nullptr;
 }
 
-struct EqMbNormInfo {
-  double nEqNoR;
-  double nEqWithR;
-  double nHTAcc;
-
-  EqMbNormInfo()
-      : nEqNoR(0.0), nEqWithR(0.0), nHTAcc(0.0) {}
-};
-
-static double CalcEqMbWithR(TFile* fHT,
-                            TFile* fMB,
-                            const std::string& centTag,
-                            EqMbNormInfo* normInfo = nullptr,
-                            TDirectory* outDir = nullptr)
+static double CalcClassEqMb(TFile* data, const string& centTag,
+                            const char* htPath, const char* mbPath,
+                            double& nHTAcc)
 {
-  TH1* hHTAll = GetHistAnyDir(fHT, "hrunId_trig");
-  TH1* hMBAll = GetHistAnyDir(fMB, "hrunId_trig");
-
-  TH1* hHTAcc = GetHistAnyDir(fHT, Form("hrunId_acc_%s", centTag.c_str()));
-  TH1* hMBAcc = GetHistAnyDir(fMB, Form("hrunId_acc_weighted_%s", centTag.c_str()));
-
-  TH1* hEqNoR = GetHistAnyDir(fHT, Form("hrunId_eqMb_%s", centTag.c_str()));
-
-  if (!hHTAll || !hMBAll || !hHTAcc || !hMBAcc || !hEqNoR) {
-    cout << "[error] Missing normalization histograms for " << centTag << endl;
-    cout << "        Need hrunId, hrunId_acc_" << centTag
-         << ", hrunId_eqMb_" << centTag << " in HT file and hrunId, hrunId_acc_"
-         << centTag << " in MB file." << endl;
-    return -1.0;
+  TH1* ht = GetHistAnyDir(data, "hrunId_trig_HT");
+  TH1* mb = GetHistAnyDir(data, "hrunId_trig_MB");
+  TH1* analyzed = GetHistAnyDir(data, Form("hrunId_acc_%s", centTag.c_str()));
+  TH1* reference = GetHistAnyDir(data, Form("hrunId_norm_HT_%s", centTag.c_str()));
+  TH1* weightedMB = GetHistAnyDir(data, Form("hrunId_norm_MB_weighted_%s", centTag.c_str()));
+  std::ifstream htTable(htPath), mbTable(mbPath);
+  if (!ht || !mb || !analyzed || !reference || !weightedMB || !htTable || !mbTable) {
+    cout << "[error] Missing trigger/class counters or prescale tables for " << centTag << endl;
+    return 0.0;
   }
 
-  TH1D* hRHT = (TH1D*)hEqNoR->Clone(Form("hR_HT_%s", centTag.c_str()));
-  TH1D* hRMB = (TH1D*)hEqNoR->Clone(Form("hR_MB_%s", centTag.c_str()));
-  TH1D* hRatio = (TH1D*)hEqNoR->Clone(Form("hRratio_MB_over_HT_%s", centTag.c_str()));
-  TH1D* hEqWithR = (TH1D*)hEqNoR->Clone(Form("hrunId_eqMb_withR_%s", centTag.c_str()));
+  // Table event totals enter D_i, in addition to the prescale/livetime factor.
+  std::map<int, double> htExposure;
+  int run;
+  double events, luminosity, prescale, live;
+  while (htTable >> run >> events >> luminosity >> prescale >> live)
+    if (events > 0.0 && prescale > 0.0 && live > 0.0)
+      htExposure[run] = events * prescale / live;
 
-  hRHT->Reset();
-  hRMB->Reset();
-  hRatio->Reset();
-  hEqWithR->Reset();
+  nHTAcc = analyzed->Integral(0, analyzed->GetNbinsX() + 1);
+  double coveredHT = 0.0;
+  double equivalentMB = 0.0;
+  while (mbTable >> run >> events >> luminosity >> prescale >> live) {
+    const auto it = htExposure.find(run);
+    if (it == htExposure.end() || events <= 0.0 || prescale <= 0.0 || live <= 0.0)
+      continue;
+    const int bin = analyzed->FindFixBin(run);
+    if (bin < 1 || bin > analyzed->GetNbinsX()) continue;
+    const double htAnalyzed = analyzed->GetBinContent(bin);
+    const double htReference = reference->GetBinContent(reference->FindFixBin(run));
+    const double htTriggered = ht->GetBinContent(ht->FindFixBin(run));
+    const double mbTriggered = mb->GetBinContent(mb->FindFixBin(run));
+    if (htAnalyzed <= 0.0 || htReference < htAnalyzed ||
+        htTriggered <= 0.0 || mbTriggered <= 0.0) continue;
 
-  double neqNoR = 0.0;
-  double neqWithR = 0.0;
-  double nHTAcc = 0.0;
-
-  for (int ib = 1; ib <= hEqNoR->GetNbinsX(); ++ib) {
-    const double eqNoR = hEqNoR->GetBinContent(ib);
-
-    const double htAll = hHTAll->GetBinContent(ib);
-    const double htAcc = hHTAcc->GetBinContent(ib);
-
-    const double mbAll = hMBAll->GetBinContent(ib);
-    const double mbAcc = hMBAcc->GetBinContent(ib);
-
-    nHTAcc += htAcc;
-
-    if (eqNoR <= 0.0) continue;
-
-    neqNoR += eqNoR;
-
-    if (htAll <= 0.0 || mbAll <= 0.0 || htAcc <= 0.0) continue;
-
-    const double RHT = htAcc / htAll;
-    const double RMB = mbAcc / mbAll;
-
-    if (RHT <= 0.0) continue;
-
-    const double ratio = RMB / RHT;
-    const double eqWithR = eqNoR * ratio;
-
-    hRHT->SetBinContent(ib, RHT);
-    hRMB->SetBinContent(ib, RMB);
-    hRatio->SetBinContent(ib, ratio);
-    hEqWithR->SetBinContent(ib, eqWithR);
-
-    neqWithR += eqWithR;
+    const double mbAccepted = weightedMB->GetBinContent(weightedMB->FindFixBin(run));
+    const double exposureTimesD = (events * prescale / live) / it->second *
+                                  htTriggered / mbTriggered;
+    equivalentMB += exposureTimesD * mbAccepted * htAnalyzed / htReference;
+    coveredHT += htAnalyzed;
   }
-
-  if (normInfo) {
-    normInfo->nEqNoR   = neqNoR;
-    normInfo->nEqWithR = neqWithR;
-    normInfo->nHTAcc   = nHTAcc;
-  }
-
-  if (outDir) {
-    outDir->cd();
-    hRHT->Write();
-    hRMB->Write();
-    hRatio->Write();
-    hEqWithR->Write();
-  }
-
-  delete hRHT;
-  delete hRMB;
-  delete hRatio;
-  delete hEqWithR;
-
-  return neqWithR;
+  cout << "  " << centTag << ": HT coverage " << coveredHT << " / " << nHTAcc
+       << ", centrality-resolved equivalent MB = " << equivalentMB << endl;
+  return coveredHT == nHTAcc && std::isfinite(equivalentMB) ? equivalentMB : 0.0;
 }
 
-vector<EqMbNormInfo> normSummary(kCentralities.size());
-vector<bool> normSummaryValid(kCentralities.size(), false);
-
 void unfold_data_wEff(const char* dataFileHT,
-                 const char* dataFileMB,
                  const char* responseFile,
                  const char* outDir,
-                 int nIter = kBayesIterDefault)
+                 int nIter = kBayesIterDefault,
+                 const char* htTable = "../prescales/BHT2VPDMB-30_matched_cleaned.txt",
+                 const char* mbTable = "../prescales/VPDMB-30_matched_cleaned.txt")
 {
   gStyle->SetOptStat(0);
   EnsureDir(outDir);
@@ -226,17 +176,20 @@ void unfold_data_wEff(const char* dataFileHT,
     return;
   }
 
-  TFile* fDataMB = TFile::Open(dataFileMB, "READ");
-  if (!fDataMB || fDataMB->IsZombie()) {
-    cout << "[error] Cannot open MB data file: " << dataFileMB << endl;
-    fData->Close(); delete fData;
-    return;
+  vector<double> equivalentMB(kCentralities.size());
+  for (size_t iC = 0; iC < kCentralities.size(); ++iC) {
+    double nHTAcc = 0.0;
+    equivalentMB[iC] = CalcClassEqMb(fData, kCentralities[iC], htTable, mbTable, nHTAcc);
+    if (equivalentMB[iC] <= 0.0) {
+      cout << "[error] Invalid or incomplete class-resolved normalization\n";
+      delete fData;
+      return;
+    }
   }
 
   TFile* fRespAll = TFile::Open(responseFile, "READ");
   if (!fRespAll || fRespAll->IsZombie()) {
     cout << "[error] Cannot open response file: " << responseFile << endl;
-    fDataMB->Close(); delete fDataMB;
     fData->Close(); delete fData;
     return;
   }
@@ -246,14 +199,19 @@ void unfold_data_wEff(const char* dataFileHT,
   if (!fOutAll || fOutAll->IsZombie()) {
     cout << "[error] Cannot create output file: " << outRootPath << endl;
     fRespAll->Close(); delete fRespAll;
-    fDataMB->Close();  delete fDataMB;
-    fData->Close();    delete fData;
+    fData->Close(); delete fData;
     return;
   }
 
+  TDirectory* normDir = fOutAll->mkdir("normalization");
+  normDir->cd();
+  for (size_t iC = 0; iC < kCentralities.size(); ++iC)
+    TParameter<double>(Form("N_MB_equiv_%s", kCentralities[iC].c_str()),
+                       equivalentMB[iC]).Write();
+
   cout << "\n=== Unfolding real data ===\n";
   cout << "  HT data file  : " << dataFileHT << "\n";
-  cout << "  MB data file  : " << dataFileMB << "\n";
+  cout << "  Normalization : centrality-resolved MB with measured D_i\n";
   cout << "  Response file : " << responseFile << "\n";
   cout << "  Output file   : " << outRootPath << "\n";
   cout << "  Bayes iters   : " << nIter << "\n\n";
@@ -313,36 +271,7 @@ void unfold_data_wEff(const char* dataFileHT,
         continue;
       }
 
-      TDirectory* normDir = fOutAll->GetDirectory("normalization");
-      if (!normDir) normDir = fOutAll->mkdir("normalization");
-
-      double nEqMB_withR = -1.0;
-
-      if (!normSummaryValid[iC]) {
-        EqMbNormInfo tmpNorm;
-
-        nEqMB_withR =
-            CalcEqMbWithR(fData, fDataMB, C, &tmpNorm, normDir);
-
-        if (nEqMB_withR > 0.0) {
-          normSummary[iC] = tmpNorm;
-          normSummaryValid[iC] = true;
-        }
-      } else {
-        nEqMB_withR = normSummary[iC].nEqWithR;
-      }
-
-      if (nEqMB_withR <= 0.0) {
-        cout << "  [error] Bad equivalent MB normalization for " << C
-            << ", skipping centrality." << endl;
-        continue;
-      }
-
-      // Store scalar normalization too. The run-by-run QA histograms are written
-      // inside CalcEqMbWithR().
-      normDir->cd();
-      TParameter<double>(Form("N_MB_equiv_withR_%s", C.c_str()),
-                         nEqMB_withR).Write("", TObject::kOverwrite);
+      const double nEqMB = equivalentMB[iC];
 
       for (int ic = 0; ic < kNPtLeadCuts; ++ic) {
         const double cut = kPtLeadCuts[ic];
@@ -450,7 +379,7 @@ void unfold_data_wEff(const char* dataFileHT,
         TH1D* hUnfoldedTruthBins_raw_finalInvariant =
             MakeFinalInvariantSpectrum(hUnfoldedTruthBins_raw,
                                         Form("hUnfoldedTruthBins_raw_finalInvariant_%s", tag.c_str()),
-                                        nEqMB_withR, Rval, true);
+                                        nEqMB, Rval, true);
 
         // ---------------- save to output file ----------------
         TDirectory* dOut = fOutAll->mkdir(tagfile.c_str());
@@ -463,7 +392,7 @@ void unfold_data_wEff(const char* dataFileHT,
         hUnfoldedTruthBins_raw->Write("hUnfoldedTruthBins", TObject::kOverwrite);
         hUnfoldedTruthBins_raw_finalInvariant->Write("hUnfoldedTruthBins_finalInvariant", TObject::kOverwrite);
 
-        TParameter<double>("N_MB_equiv_withR", nEqMB_withR).Write("", TObject::kOverwrite);
+        TParameter<double>("N_MB_equiv", nEqMB).Write("", TObject::kOverwrite);
         TParameter<double>("jetR", Rval).Write("", TObject::kOverwrite);
         TParameter<double>("deltaEta", 2.0*(1.0-Rval)).Write("", TObject::kOverwrite);
 
@@ -480,48 +409,6 @@ void unfold_data_wEff(const char* dataFileHT,
     } // centralities
   } // radii
 
-  cout << "\n\n";
-cout << "============================================================\n";
-cout << "             EQUIVALENT MINIMUM-BIAS SUMMARY\n";
-cout << "============================================================\n";
-
-for (size_t iC = 0; iC < kCentralities.size(); ++iC) {
-
-  const string& C = kCentralities[iC];
-
-  cout << "\nCentrality: " << C << "\n";
-
-  if (!normSummaryValid[iC]) {
-    cout << "  [no valid normalization]\n";
-    continue;
-  }
-
-  const EqMbNormInfo& info = normSummary[iC];
-
-  cout << "  HT accepted events        = "
-       << info.nHTAcc << "\n";
-
-  cout << "  N_MB_equiv no R           = "
-       << info.nEqNoR << "\n";
-
-  cout << "  N_MB_equiv with R         = "
-       << info.nEqWithR << "\n";
-
-  if (info.nHTAcc > 0.0) {
-    cout << "  <HT -> MB weight>         = "
-         << info.nEqNoR / info.nHTAcc << "\n";
-
-    cout << "  total EqMB / HT accepted  = "
-         << info.nEqWithR / info.nHTAcc << "\n";
-  }
-
-  if (info.nEqNoR > 0.0) {
-    cout << "  acceptance correction     = "
-         << info.nEqWithR / info.nEqNoR << "\n";
-  }
-}
-
-cout << "\n============================================================\n";
 
   fOutAll->Write();
   fOutAll->Close();
@@ -533,28 +420,12 @@ cout << "\n============================================================\n";
   fData->Close();
   delete fData;
 
-  fDataMB->Close(); 
-  delete fDataMB;
 
   cout << "\nAll done. Unfolded data written to: "
        << outRootPath << "\n";
 }
 
 
-// Backward-compatible wrapper for old steering scripts.
-// The effFile argument is intentionally ignored because the response already
-// contains the efficiency/purity information.
-void unfold_data_wEff(const char* dataFileHT,
-                 const char* dataFileMB,
-                 const char* responseFile,
-                 const char* effFile,
-                 const char* outDir,
-                 int nIter = kBayesIterDefault)
-{
-  cout << "[note] effFile argument is ignored: " << effFile << endl;
-  cout << "       efficiencies/purity are already encoded in the response.\n";
-  unfold_data_wEff(dataFileHT, dataFileMB, responseFile, outDir, nIter);
-}
 
 // ==================================================
 // Helper implementations
