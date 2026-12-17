@@ -541,37 +541,57 @@ void unfold_embedding(const char* inputFile,
           }
         }
 
-        // ---- measured full/train/test: merge directly, including fakes ----
+        // ---- measured full/train/test ----
+        // Remove matched reco contributions whose truth columns were rejected.
+        // Keep genuine unmatched reco contributions.
+        // Apply the same prescription to full/train/test.
+
+        TH1D* measOut[3] = {
+            hMeasFull, hMeasTrain, hMeasTest
+        };
+
+        TH1D* measIn[3] = {
+            hMeasFull_ptHat[ip],
+            hMeasTrain_ptHat[ip],
+            hMeasTest_ptHat[ip]
+        };
+
+        TH2D* respIn[3] = {
+            hRespFull_ptHat[ip],
+            hRespTrain_ptHat[ip],
+            hRespTest_ptHat[ip]
+        };
+
         for (int ix = 1; ix <= nbins_meas; ++ix) {
-        {
-            const double oldC = hMeasFull->GetBinContent(ix);
-            const double oldE = hMeasFull->GetBinError(ix);
-            const double addC = xw * hMeasFull_ptHat[ip]->GetBinContent(ix);
-            const double addE = xw * hMeasFull_ptHat[ip]->GetBinError(ix);
+            for (int is = 0; is < 3; ++is) {
+                double keptC = measIn[is]->GetBinContent(ix);
 
-            hMeasFull->SetBinContent(ix, oldC + addC);
-            hMeasFull->SetBinError(ix, std::sqrt(oldE*oldE + addE*addE));
-        }
+                const double measE = measIn[is]->GetBinError(ix);
+                double keptVar = measE * measE;
 
-        {
-            const double oldC = hMeasTrain->GetBinContent(ix);
-            const double oldE = hMeasTrain->GetBinError(ix);
-            const double addC = xw * hMeasTrain_ptHat[ip]->GetBinContent(ix);
-            const double addE = xw * hMeasTrain_ptHat[ip]->GetBinError(ix);
+                for (int jy = 1; jy <= nbins_truth; ++jy) {
+                    if (validTruthBin[ip][jy]) continue;
 
-            hMeasTrain->SetBinContent(ix, oldC + addC);
-            hMeasTrain->SetBinError(ix, std::sqrt(oldE*oldE + addE*addE));
-        }
+                    keptC -= respIn[is]->GetBinContent(ix, jy);
 
-        {
-            const double oldC = hMeasTest->GetBinContent(ix);
-            const double oldE = hMeasTest->GetBinError(ix);
-            const double addC = xw * hMeasTest_ptHat[ip]->GetBinContent(ix);
-            const double addE = xw * hMeasTest_ptHat[ip]->GetBinError(ix);
+                    const double rejectedE =
+                        respIn[is]->GetBinError(ix, jy);
+                    keptVar -= rejectedE * rejectedE;
+                }
 
-            hMeasTest->SetBinContent(ix, oldC + addC);
-            hMeasTest->SetBinError(ix, std::sqrt(oldE*oldE + addE*addE));
-        }
+                // Guard against floating-point roundoff.
+                if (keptC < 0.0) keptC = 0.0;
+                if (keptVar < 0.0) keptVar = 0.0;
+
+                const double oldC = measOut[is]->GetBinContent(ix);
+                const double oldE = measOut[is]->GetBinError(ix);
+
+                measOut[is]->SetBinContent(
+                    ix, oldC + xw * keptC);
+
+                measOut[is]->SetBinError(
+                    ix, std::sqrt(oldE * oldE + xw * xw * keptVar));
+            }
         }
       }
 
